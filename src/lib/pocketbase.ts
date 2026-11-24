@@ -5,6 +5,18 @@ if (!url) throw new Error('Missing VITE_POCKETBASE_URL environment variable');
 
 export const pb = new PocketBase(url);
 
+// The SDK's default auto-cancellation aborts any pending request when another
+// with the same method + path starts. With React StrictMode double-running
+// effects and pages firing parallel same-collection queries, that surfaced as
+// spurious "Failed to load …" toasts. Pages guard against stale responses
+// themselves instead.
+pb.autoCancellation(false);
+
+// True when a request was aborted (explicit requestKey cancel, navigation).
+export function isAbortError(error: unknown): boolean {
+    return (error as { isAbort?: boolean } | null)?.isAbort === true;
+}
+
 // PocketBase stores date fields as "YYYY-MM-DD HH:mm:ss.SSSZ" (space
 // separator, not the ISO "T"). Day-range bounds MUST use the same format:
 // SQLite compares these values as strings, so a "T" bound never matches

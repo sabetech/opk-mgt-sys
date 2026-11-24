@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Loader2, ArrowUp, ArrowDown, Check, X, ChevronDown, ChevronUp } from "lucide-react"
 import { format } from "date-fns"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import ConfirmDialog from "@/components/ConfirmDialog"
-import { pb } from "@/lib/pocketbase"
+import { pb, isAbortError } from "@/lib/pocketbase"
 import { useAuth } from "@/context/AuthContext"
 import {
     ADJUSTMENT_REASON_LABELS,
@@ -119,7 +119,13 @@ export default function StockAdjustmentRequests() {
     const [rejectOpen, setRejectOpen] = useState(false)
     const [rejectReason, setRejectReason] = useState("")
 
+    // Only the most recent load may update state; an older response that
+    // resolves late (fast filter switching) is dropped.
+    const latestLoad = useRef(0)
+
     const load = async (status: StatusFilter) => {
+        const loadId = ++latestLoad.current
+        const stale = () => loadId !== latestLoad.current
         setLoading(true)
         try {
             const [rows, pending, approved, rejected] = await Promise.all([
@@ -128,6 +134,7 @@ export default function StockAdjustmentRequests() {
                 pb.collection("stock_adjustment_requests").getList(1, 1, { filter: 'status = "approved"', fields: "id" }),
                 pb.collection("stock_adjustment_requests").getList(1, 1, { filter: 'status = "rejected"', fields: "id" }),
             ])
+            if (stale()) return
             setRequests(rows)
             setCounts({
                 pending: pending.totalItems,
@@ -135,6 +142,7 @@ export default function StockAdjustmentRequests() {
                 rejected: rejected.totalItems,
             })
         } catch (error: any) {
+            if (stale() || isAbortError(error)) return
             console.error("Error loading adjustment requests:", error)
             const msg: string = error?.message || ""
             if (msg.includes("Missing collection") || error?.status === 404) {
@@ -143,7 +151,7 @@ export default function StockAdjustmentRequests() {
                 toast.error("Failed to load adjustment requests")
             }
         } finally {
-            setLoading(false)
+            if (!stale()) setLoading(false)
         }
     }
 

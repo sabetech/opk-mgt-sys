@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { Calendar as CalendarIcon, ChevronDown, ChevronUp, Loader2, Package, Download } from "lucide-react"
 import { format } from "date-fns"
 
@@ -28,7 +28,7 @@ import {
 import { DateRangePicker } from "@/components/ui/date-range-picker"
 import type { RangeKeyDict, Range } from "react-date-range"
 import { Calendar } from "@/components/ui/calendar"
-import { pb, dayFilter, startOfDay, endOfDay } from "@/lib/pocketbase"
+import { pb, dayFilter, startOfDay, endOfDay, isAbortError } from "@/lib/pocketbase"
 import { toast } from "sonner"
 
 interface ProductBreakdown {
@@ -62,7 +62,13 @@ export default function TruckReloadsToGGBL() {
     ])
     const [exporting, setExporting] = useState(false)
 
+    // Only the most recent fetch may update state; an older response that
+    // resolves late (fast date switching) is dropped.
+    const latestFetch = useRef(0)
+
     const fetchData = async () => {
+        const fetchId = ++latestFetch.current
+        const stale = () => fetchId !== latestFetch.current
         setLoading(true)
         try {
             const dateStr = format(selectedDate, "yyyy-MM-dd")
@@ -112,6 +118,7 @@ export default function TruckReloadsToGGBL() {
                 products: detailsByLog[log.id] || [],
             }))
 
+            if (stale()) return
             setReloadRecords(transformed)
 
             // Returnable products received from GGBL on the selected date.
@@ -143,6 +150,7 @@ export default function TruckReloadsToGGBL() {
                     0
                 )
             }
+            if (stale()) return
             setDailyReceived(receivedToday)
 
             // All-time balance (date-independent)
@@ -174,6 +182,7 @@ export default function TruckReloadsToGGBL() {
                     0
                 )
             }
+            if (stale()) return
             setAllTimeBalance(allTimeSent - allTimeReceived)
 
             // Fetch total warehouse stock
@@ -184,12 +193,14 @@ export default function TruckReloadsToGGBL() {
                 (sum: number, item) => sum + (item.quantity || 0),
                 0
             )
+            if (stale()) return
             setTotalStock(total)
         } catch (error: any) {
+            if (stale() || isAbortError(error)) return
             console.error("Error fetching truck reloads:", error)
             toast.error("Failed to load truck reloads")
         } finally {
-            setLoading(false)
+            if (!stale()) setLoading(false)
         }
     }
 
