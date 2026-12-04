@@ -48,8 +48,6 @@ import type { RangeKeyDict, Range } from "react-date-range"
 import { pb, getFullListInBatches } from "@/lib/pocketbase"
 import { format } from "date-fns"
 import { toast } from "sonner"
-import AskData from "@/components/AskData"
-import { buildSalesSummary } from "@/lib/askData"
 
 interface SaleRow {
     id: string
