@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/table"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -90,7 +91,19 @@ interface ReturnRecord {
     refund_amount: number
     reason: string
     date: string
+    handled_by_name: string | null
 }
+
+const toReturnRecord = (r: any): ReturnRecord => ({
+    id: r.id,
+    product_id: r.product_id,
+    quantity: r.quantity,
+    unit_price: r.unit_price,
+    refund_amount: r.refund_amount,
+    reason: r.reason || '',
+    date: r.date,
+    handled_by_name: r.expand?.handled_by?.name ?? null,
+})
 
 export default function OrderDetails() {
     const { profile } = useAuth()
@@ -103,6 +116,7 @@ export default function OrderDetails() {
     const [amountTendered, setAmountTendered] = useState<string>("")
     const [returnOpen, setReturnOpen] = useState(false)
     const [returnQuantities, setReturnQuantities] = useState<Record<string, number>>({})
+    const [returnSelected, setReturnSelected] = useState<Set<string>>(new Set())
     const [returnReason, setReturnReason] = useState("")
     const [existingReturns, setExistingReturns] = useState<ReturnRecord[]>([])
     const [returning, setReturning] = useState(false)
@@ -137,16 +151,10 @@ export default function OrderDetails() {
                 // Fetch existing returns
                 const returnsData: any[] = await pb.collection('returns').getFullList({
                     filter: `order_id = "${id}"`,
+                    expand: 'handled_by',
+                    sort: '-date',
                 })
-                setExistingReturns(returnsData.map((r) => ({
-                    id: r.id,
-                    product_id: r.product_id,
-                    quantity: r.quantity,
-                    unit_price: r.unit_price,
-                    refund_amount: r.refund_amount,
-                    reason: r.reason || '',
-                    date: r.date,
-                })))
+                setExistingReturns(returnsData.map(toReturnRecord))
 
                 // VSE aggregated orders: which approved field sales feed this
                 // order (grouped-by-product source refs for the cashier).
@@ -344,8 +352,41 @@ export default function OrderDetails() {
     const canReturn = order?.status === 'approved' && isSameDayOrder && profile?.role !== 'auditor' && !isVseOrderView
     const hasReturnableItems = items.some((item) => getReturnableQty(item) > 0)
 
+    const returnableItems = items.filter((item) => getReturnableQty(item) > 0)
+    const allReturnSelected = returnableItems.length > 0 && returnableItems.every((item) => returnSelected.has(item.id))
+
+    const toggleReturnItem = (itemId: string, checked: boolean) => {
+        setReturnSelected((prev) => {
+            const next = new Set(prev)
+            if (checked) next.add(itemId)
+            else next.delete(itemId)
+            return next
+        })
+        if (checked) {
+            const item = items.find((i) => i.id === itemId)
+            if (item && !(returnQuantities[itemId] > 0)) {
+                setReturnQuantities((prev) => ({ ...prev, [itemId]: getReturnableQty(item) }))
+            }
+        }
+    }
+
+    const toggleAllReturnItems = (checked: boolean) => {
+        if (checked) {
+            setReturnSelected(new Set(returnableItems.map((item) => item.id)))
+            setReturnQuantities((prev) => {
+                const next = { ...prev }
+                returnableItems.forEach((item) => {
+                    if (!(next[item.id] > 0)) next[item.id] = getReturnableQty(item)
+                })
+                return next
+            })
+        } else {
+            setReturnSelected(new Set())
+        }
+    }
+
     const totalRefund = Object.entries(returnQuantities).reduce((sum, [saleId, qty]) => {
-        if (qty <= 0) return sum
+        if (qty <= 0 || !returnSelected.has(saleId)) return sum
         const item = items.find((i) => i.id === saleId)
         return sum + (item ? item.unit_price * qty : 0)
     }, 0)
@@ -353,7 +394,7 @@ export default function OrderDetails() {
     const handleReturn = async () => {
         if (!order || returning) return
 
-        const returnEntries = Object.entries(returnQuantities).filter(([, qty]) => qty > 0)
+        const returnEntries = Object.entries(returnQuantities).filter(([saleId, qty]) => qty > 0 && returnSelected.has(saleId))
         if (returnEntries.length === 0) {
             toast.warning("Select at least one item to return.")
             return
@@ -433,18 +474,13 @@ export default function OrderDetails() {
             // Refresh returns
             const returnsData: any[] = await pb.collection('returns').getFullList({
                 filter: `order_id = "${order.id}"`,
+                expand: 'handled_by',
+                sort: '-date',
             })
-            setExistingReturns(returnsData.map((r) => ({
-                id: r.id,
-                product_id: r.product_id,
-                quantity: r.quantity,
-                unit_price: r.unit_price,
-                refund_amount: r.refund_amount,
-                reason: r.reason || '',
-                date: r.date,
-            })))
+            setExistingReturns(returnsData.map(toReturnRecord))
 
             setReturnQuantities({})
+            setReturnSelected(new Set())
             setReturnReason("")
             setReturnOpen(false)
             toast.success("Return processed successfully.")
@@ -571,6 +607,70 @@ export default function OrderDetails() {
                             </Table>
                         </CardContent>
                     </Card>
+
+                    {existingReturns.length > 0 && (() => {
+                        const totalRefunded = existingReturns.reduce((sum, r) => sum + (r.refund_amount || 0), 0)
+                        return (
+                            <Card className="border-green-200">
+                                <CardHeader>
+                                    <CardTitle className="text-lg flex items-center gap-2">
+                                        <RotateCcw className="h-5 w-5 text-green-700" />
+                                        Returns
+                                    </CardTitle>
+                                    <CardDescription>
+                                        Items returned from this order. Stock has been restored for each line.
+                                    </CardDescription>
+                                </CardHeader>
+                                <CardContent>
+                                    <Table>
+                                        <TableHeader>
+                                            <TableRow className="bg-muted/50">
+                                                <TableHead>Date</TableHead>
+                                                <TableHead>Product</TableHead>
+                                                <TableHead className="text-center">Qty</TableHead>
+                                                <TableHead className="text-right">Unit Price</TableHead>
+                                                <TableHead className="text-right">Refund</TableHead>
+                                            </TableRow>
+                                        </TableHeader>
+                                        <TableBody>
+                                            {existingReturns.map((r) => {
+                                                const productName = items.find((i) => i.product_id === r.product_id)?.products?.sku_name ?? 'Unknown'
+                                                return (
+                                                    <TableRow key={r.id}>
+                                                        <TableCell className="text-sm whitespace-nowrap">
+                                                            {r.date ? format(new Date(r.date), 'MMM d, yyyy h:mm a') : '—'}
+                                                        </TableCell>
+                                                        <TableCell>
+                                                            <div className="flex flex-col">
+                                                                <span className="font-medium">{productName}</span>
+                                                                {r.reason && (
+                                                                    <span className="text-xs text-muted-foreground italic">Reason: {r.reason}</span>
+                                                                )}
+                                                                {r.handled_by_name && (
+                                                                    <span className="text-xs text-muted-foreground">Handled by {r.handled_by_name}</span>
+                                                                )}
+                                                            </div>
+                                                        </TableCell>
+                                                        <TableCell className="text-center">{r.quantity}</TableCell>
+                                                        <TableCell className="text-right">GH₵ {(r.unit_price || 0).toFixed(2)}</TableCell>
+                                                        <TableCell className="text-right font-bold text-green-700">GH₵ {(r.refund_amount || 0).toFixed(2)}</TableCell>
+                                                    </TableRow>
+                                                )
+                                            })}
+                                            <TableRow className="bg-green-50/50 font-bold">
+                                                <TableCell colSpan={4} className="text-right uppercase text-xs tracking-wider">Total Refunded</TableCell>
+                                                <TableCell className="text-right text-green-700">− GH₵ {totalRefunded.toFixed(2)}</TableCell>
+                                            </TableRow>
+                                            <TableRow className="bg-muted/30 font-bold">
+                                                <TableCell colSpan={4} className="text-right uppercase text-xs tracking-wider">Net Total (after returns)</TableCell>
+                                                <TableCell className="text-right text-lg">GH₵ {(order.total_amount - totalRefunded).toFixed(2)}</TableCell>
+                                            </TableRow>
+                                        </TableBody>
+                                    </Table>
+                                </CardContent>
+                            </Card>
+                        )
+                    })()}
 
                     <Card>
                         <CardHeader>
@@ -716,6 +816,7 @@ export default function OrderDetails() {
                                     initial[item.id] = getReturnableQty(item)
                                 })
                                 setReturnQuantities(initial)
+                                setReturnSelected(new Set())
                                 setReturnOpen(true)
                             }}
                         >
@@ -735,13 +836,20 @@ export default function OrderDetails() {
                             Return Items — Order #{order.order_number}
                         </DialogTitle>
                         <DialogDescription>
-                            Select items and quantities to return. Stock will be restored immediately.
+                            Tick the items being returned, then adjust quantities. Stock will be restored immediately.
                         </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-4">
                         <Table>
                             <TableHeader>
                                 <TableRow className="bg-muted/50">
+                                    <TableHead className="w-10">
+                                        <Checkbox
+                                            checked={allReturnSelected}
+                                            onCheckedChange={(checked) => toggleAllReturnItems(checked === true)}
+                                            aria-label="Select all items"
+                                        />
+                                    </TableHead>
                                     <TableHead>Product</TableHead>
                                     <TableHead className="text-center">Purchased</TableHead>
                                     <TableHead className="text-center">Already Returned</TableHead>
@@ -754,16 +862,29 @@ export default function OrderDetails() {
                                     const returned = getAlreadyReturnedQty(item.product_id)
                                     const maxReturn = getReturnableQty(item)
                                     if (maxReturn <= 0) return null
+                                    const isSelected = returnSelected.has(item.id)
                                     return (
-                                        <TableRow key={item.id}>
+                                        <TableRow
+                                            key={item.id}
+                                            className={`cursor-pointer ${isSelected ? 'bg-muted/40' : ''}`}
+                                            onClick={() => toggleReturnItem(item.id, !isSelected)}
+                                        >
+                                            <TableCell onClick={(e) => e.stopPropagation()}>
+                                                <Checkbox
+                                                    checked={isSelected}
+                                                    onCheckedChange={(checked) => toggleReturnItem(item.id, checked === true)}
+                                                    aria-label={`Return ${item.products?.sku_name ?? 'item'}`}
+                                                />
+                                            </TableCell>
                                             <TableCell className="font-medium">{item.products?.sku_name ?? 'Unknown'}</TableCell>
                                             <TableCell className="text-center">{item.quantity}</TableCell>
                                             <TableCell className="text-center">{returned}</TableCell>
-                                            <TableCell className="text-center">
+                                            <TableCell className="text-center" onClick={(e) => e.stopPropagation()}>
                                                 <Input
                                                     type="number"
                                                     min={0}
                                                     max={maxReturn}
+                                                    disabled={!isSelected}
                                                     value={returnQuantities[item.id] ?? 0}
                                                     onChange={(e) => {
                                                         const val = Math.max(0, Math.min(maxReturn, parseInt(e.target.value) || 0))
